@@ -1,0 +1,58 @@
+{
+  "config": {
+    "error": {
+      "invalid_mapping": "Invalid map string. Use 'src:dst, src:dst'.",
+      "required": "This field is required.",
+      "invalid_url_template": "URL must include '{brightness}' placeholder.",
+      "notify_target_required": "Pick a notify target (e.g. notify.mobile_app_desk_tablet) for the mobile-app method.",
+      "screen_off_android_only": "Screen off below a brightness threshold is available only with the Android mobile-app method.",
+      "wake_sensor_required": "Pick a binary sensor that will wake the Android screen."
+    },
+    "step": {
+      "user": {
+        "title": "Auto Brightness",
+        "description": "Name the controller, pick a light-level sensor and a map. Then choose how brightness is delivered: a REST URL (must include '{brightness}'), or a mobile-app companion notification (Android/iOS). Only the field for the chosen method is used.",
+        "data": {
+          "name": "Name",
+          "sensor_entity_id": "Light-level sensor",
+          "map_string": "Brightness map (src:dst pairs)",
+          "target_type": "Delivery method",
+          "url_template": "REST URL template (must include '{brightness}')",
+          "notify_target": "Companion device",
+          "screen_off_at_zero": "Android only: turn the screen off when the mapped brightness is 0",
+          "screen_wake_sensor_entity_id": "Android only: binary sensor that wakes the screen when on",
+          "screen_on_grace_seconds": "Android only: after a wake, keep the screen on at least this long (s)",
+          "min_change_percent": "Deadband — minimum % change vs the last value before sending"
+        }
+      }
+    }
+  },
+  "options": {
+    "error": {
+      "invalid_mapping": "Invalid map string. Use 'src:dst, src:dst'.",
+      "required": "This field is required.",
+      "invalid_url_template": "URL must include '{brightness}' placeholder.",
+      "notify_target_required": "Pick a notify target (e.g. notify.mobile_app_desk_tablet) for the mobile-app method.",
+      "screen_off_android_only": "Screen off below a brightness threshold is available only with the Android mobile-app method.",
+      "wake_sensor_required": "Pick a binary sensor that will wake the Android screen."
+    },
+    "step": {
+      "init": {
+        "title": "Auto Brightness – Options",
+        "description": "Choose how brightness is delivered: a REST URL (must include '{brightness}'), or a mobile-app companion notification (Android/iOS). Only the field for the chosen method is used.",
+        "data": {
+          "name": "Name",
+          "sensor_entity_id": "Light-level sensor",
+          "map_string": "Brightness map (src:dst pairs)",
+          "target_type": "Delivery method",
+          "url_template": "REST URL template (must include '{brightness}')",
+          "notify_target": "Companion device",
+          "screen_off_at_zero": "Android only: turn the screen off when the mapped brightness is 0",
+          "screen_wake_sensor_entity_id": "Android only: binary sensor that wakes the screen when on",
+          "screen_on_grace_seconds": "Android only: after a wake, keep the screen on at least this long (s)",
+          "min_change_percent": "Deadband — minimum % change vs the last value before sending"
+        }
+      }
+    }
+  }
+}

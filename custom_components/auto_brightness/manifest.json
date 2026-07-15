@@ -1,0 +1,12 @@
+{
+  "domain": "auto_brightness",
+  "name": "Auto Brightness",
+  "version": "3.10.4",
+  "documentation": "https://example.invalid/auto_brightness",
+  "config_flow": true,
+  "requirements": [],
+  "codeowners": [
+    "@chatgpt"
+  ],
+  "iot_class": "local_push"
+}
