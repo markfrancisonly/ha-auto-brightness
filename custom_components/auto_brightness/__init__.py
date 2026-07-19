@@ -612,7 +612,11 @@ class Controller:
         return max(0.0, self._grace_until - time.monotonic())
 
     def _mark_screen_on_grace(self) -> None:
-        """Refresh the hold-on deadline for a wake-sensor-driven screen ON."""
+        """Refresh the hold-on deadline that gates screen OFF.
+
+        Armed by every delivered screen ON (any path) and additionally ahead
+        of a queued wake/Apply ON so an OFF already waiting on the outbound
+        lock observes the deadline and defers."""
         if self.screen_on_grace_seconds > 0:
             self._grace_until = time.monotonic() + self.screen_on_grace_seconds
 
@@ -668,6 +672,12 @@ class Controller:
         self._last_requested_screen_on = screen_on
         self.last_screen_command = message
         self.last_action = "screen on" if screen_on else "screen off"
+        if screen_on:
+            # Every delivered screen ON arms the hold-off gate, no matter which
+            # path requested it: a screen OFF cannot be sent until the grace
+            # period elapses. Brightness deliveries (including 0) still flow
+            # immediately — only the OFF command itself is gated.
+            self._mark_screen_on_grace()
         self._notify()
         return True
 
