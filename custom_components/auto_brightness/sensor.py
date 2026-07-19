@@ -25,20 +25,24 @@ class StatusSensor(SensorEntity):
 
     @property
     def native_value(self) -> str | None:
-        # When active, surface the last DELIVERED change as "active  <in> → <out>"
-        # so the input and output are visible at a glance. The values come from
-        # the last actual brightness send, so the state moves only on a real
-        # change — not on every input->output remap. Other statuses
-        # (waiting for sensor, error, stopped, …) are shown verbatim.
+        # When active, surface the last DELIVERED action. A brightness send
+        # shows as "active  <in> → <out>"; a screen power command shows as
+        # "active  screen on/off". They are separate outbound actions, so a
+        # zero-brightness send followed by a screen-off produces two distinct
+        # states in history rather than a stale "→ 0" hiding the screen-off.
+        # Other statuses (waiting for sensor, error, stopped, …) verbatim.
         status = self._c.status
-        if status == "active" and self._c.last_sent_target is not None:
-            src = self._c.last_sent_source
-            if src is None:
-                src_txt = "?"
-            else:
-                # Trim noise: at most one decimal, no trailing zeros (123.2, 65).
-                src_txt = f"{src:.1f}".rstrip("0").rstrip(".")
-            return f"active  {src_txt} → {self._c.last_sent_target}"
+        if status == "active":
+            if self._c.last_action in ("screen on", "screen off"):
+                return f"active  {self._c.last_action}"
+            if self._c.last_sent_target is not None:
+                src = self._c.last_sent_source
+                if src is None:
+                    src_txt = "?"
+                else:
+                    # Trim noise: at most one decimal, no trailing zeros (123.2, 65).
+                    src_txt = f"{src:.1f}".rstrip("0").rstrip(".")
+                return f"active  {src_txt} → {self._c.last_sent_target}"
         return status
 
     @property

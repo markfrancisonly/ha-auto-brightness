@@ -144,6 +144,11 @@ class Controller:
         self.output_setpoint: Optional[int] = None
         self.last_error: Optional[str] = None
         self.last_screen_command: Optional[str] = None
+        # What the last delivered outbound action was: "brightness",
+        # "screen on" or "screen off". The status sensor shows the screen
+        # actions as their own states instead of re-showing the stale
+        # brightness change that preceded them.
+        self.last_action: Optional[str] = None
         self._listeners: set[Callable[[], None]] = set()
 
         self._load_config(entry)
@@ -177,6 +182,7 @@ class Controller:
         shows that last change's input and output."""
         self.last_sent_source = source
         self.last_sent_target = target
+        self.last_action = "brightness"
         # The Brightness number tracks the last delivered command.
         self.output_setpoint = target
         self._notify()
@@ -310,6 +316,11 @@ class Controller:
         self._last_requested_screen_on = preserved_screen_state
         if not same_screen_target:
             self.last_screen_command = None
+            # A screen state from the old device is meaningless for the new one
+            if self.last_action != "brightness":
+                self.last_action = (
+                    "brightness" if self.last_sent_target is not None else None
+                )
         await self.async_start()
 
     # ---- sensor events ----
@@ -656,6 +667,7 @@ class Controller:
 
         self._last_requested_screen_on = screen_on
         self.last_screen_command = message
+        self.last_action = "screen on" if screen_on else "screen off"
         self._notify()
         return True
 
