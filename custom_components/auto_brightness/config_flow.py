@@ -118,6 +118,16 @@ def _build_schema(hass: HomeAssistant, d: Dict[str, Any]) -> vol.Schema:
     else:
         light_key = vol.Optional(CONF_LIGHT_ENTITY)
 
+    # Pre-fill the companion dropdown only with a device that still exists.
+    # A stored target whose companion registration was removed (the tablet
+    # moved to another delivery method) would otherwise be validated against
+    # the current device list on every save and block the whole form.
+    stored_notify = canonical_notify_target(d.get(CONF_NOTIFY_TARGET, ""))
+    if stored_notify and any(o["value"] == stored_notify for o in mobile_targets):
+        notify_key = vol.Optional(CONF_NOTIFY_TARGET, default=stored_notify)
+    else:
+        notify_key = vol.Optional(CONF_NOTIFY_TARGET)
+
     return vol.Schema(
         {
             # --- Identity + input ---
@@ -143,10 +153,7 @@ def _build_schema(hass: HomeAssistant, d: Dict[str, Any]) -> vol.Schema:
             # Used only when target type is a mobile-app companion. Pure dropdown
             # of registered companion DEVICE names (label); the notify service is
             # stored as the value but never shown.
-            vol.Optional(
-                CONF_NOTIFY_TARGET,
-                default=canonical_notify_target(d.get(CONF_NOTIFY_TARGET, "")),
-            ): SelectSelector(
+            notify_key: SelectSelector(
                 SelectSelectorConfig(
                     options=mobile_targets,
                     custom_value=False,
