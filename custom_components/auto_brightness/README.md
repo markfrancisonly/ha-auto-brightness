@@ -1,12 +1,15 @@
 # Auto Brightness
 
 Adjust a kiosk/tablet's screen brightness whenever a light-level sensor changes.
-The interpolated brightness is delivered by **one** of two mutually-exclusive
+The interpolated brightness is delivered by **one** of three mutually-exclusive
 methods, chosen per config entry:
 
 1. **REST endpoint** — GET a URL template (original behaviour).
 2. **Mobile-app companion** — send a notify command to the Home Assistant
    companion app (Android or iOS).
+3. **Light entity** — drive a `light.*` entity that represents the screen
+   (brightness and power in one), e.g. the `light.<device>_screen` a kiosk app
+   exposes over the ESPHome native API.
 
 ## Common settings
 
@@ -67,10 +70,10 @@ data:
 
 #### Optional screen off at brightness 0
 
-Enable **Android only: turn screen off below a brightness threshold**, then
-choose a **binary sensor that wakes the screen when on** (e.g. a motion
-sensor). This feature is deliberately limited to the Android delivery method;
-there is no iOS or REST equivalent.
+Enable **turn the screen off when the mapped brightness is 0**, then choose a
+**binary sensor that wakes the screen when on** (e.g. a motion sensor). This
+feature is available with the Android and light-entity delivery methods; there
+is no iOS or REST equivalent.
 
 - Screen power is decided by the **mapped brightness**: any value **> 0** = on,
   **0** = off. You choose where the screen turns off by mapping that light
@@ -125,3 +128,28 @@ data:
 For the mobile-app methods, pick the **Companion device** from the dropdown —
 it lists the registered mobile-app devices by name (the notify service is
 derived and stored internally; you never type or see the `notify.` string).
+
+### Light entity (brightness + power)
+Pick the **Screen light entity**. Brightness is delivered as
+`light.turn_on` with `brightness: <0-255>`; screen power (when enabled) is
+`light.turn_on` / `light.turn_off` on the same entity, with the same wake
+sensor, grace period and no-data rules as Android. Equivalent to:
+
+```yaml
+action: light.turn_on
+target:
+  entity_id: light.desk_tablet_screen
+data:
+  brightness: 20
+```
+
+Two details follow from a light's model (a light that is on has brightness
+1–255, never 0):
+
+- A mapped brightness of **0** is delivered as the dimmest level (**1**), and
+  only while the screen is **on** (held on by motion or the grace period). If
+  the screen is off, nothing is sent — the power decision that follows a 0 is
+  what turns it off, and it is never switched on just to be dimmed.
+- A **wake** turns the light on **without** a brightness, so the device
+  restores its own last level, exactly like the Android `command_screen_on`;
+  the grace re-check then re-sends the mapped brightness.

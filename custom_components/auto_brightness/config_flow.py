@@ -30,6 +30,7 @@ from .const import (
     CONF_URL_TEMPLATE,
     CONF_TARGET_TYPE,
     CONF_NOTIFY_TARGET,
+    CONF_LIGHT_ENTITY,
     CONF_SCREEN_OFF_AT_ZERO,
     CONF_SCREEN_WAKE_SENSOR,
     CONF_SCREEN_ON_GRACE,
@@ -40,6 +41,8 @@ from .const import (
     TARGET_REST,
     TARGET_ANDROID,
     TARGET_IOS,
+    TARGET_LIGHT,
+    SCREEN_POWER_TARGETS,
 )
 from .helpers import (
     parse_map_string,
@@ -56,6 +59,7 @@ TARGET_TYPE_OPTIONS = [
     {"value": TARGET_REST, "label": "REST endpoint (GET a URL)"},
     {"value": TARGET_ANDROID, "label": "Mobile app companion — Android"},
     {"value": TARGET_IOS, "label": "Mobile app companion — iOS"},
+    {"value": TARGET_LIGHT, "label": "Light entity (brightness + power)"},
 ]
 
 
@@ -109,6 +113,11 @@ def _build_schema(hass: HomeAssistant, d: Dict[str, Any]) -> vol.Schema:
     else:
         wake_sensor_key = vol.Optional(CONF_SCREEN_WAKE_SENSOR)
 
+    if d.get(CONF_LIGHT_ENTITY):
+        light_key = vol.Optional(CONF_LIGHT_ENTITY, default=d[CONF_LIGHT_ENTITY])
+    else:
+        light_key = vol.Optional(CONF_LIGHT_ENTITY)
+
     return vol.Schema(
         {
             # --- Identity + input ---
@@ -144,6 +153,9 @@ def _build_schema(hass: HomeAssistant, d: Dict[str, Any]) -> vol.Schema:
                     mode=SelectSelectorMode.DROPDOWN,
                 )
             ),
+            # Used only when target type is a light entity (e.g. a kiosk app's
+            # light.<device>_screen): brightness and power in one entity.
+            light_key: EntitySelector(EntitySelectorConfig(domain=["light"])),
             # Deadband: min % change (of 0-255) before a send.
             vol.Optional(
                 CONF_MIN_CHANGE_PERCENT,
@@ -193,12 +205,15 @@ def _validate(user_input: Dict[str, Any], errors: Dict[str, str]) -> None:
     if target_type == TARGET_REST:
         if "{brightness}" not in user_input.get(CONF_URL_TEMPLATE, ""):
             errors[CONF_URL_TEMPLATE] = "invalid_url_template"
+    elif target_type == TARGET_LIGHT:
+        if not user_input.get(CONF_LIGHT_ENTITY):
+            errors[CONF_LIGHT_ENTITY] = "light_entity_required"
     else:  # android / ios — validate the canonical value so 'notify.' -> '' is caught
         if not canonical_notify_target(user_input.get(CONF_NOTIFY_TARGET)):
             errors[CONF_NOTIFY_TARGET] = "notify_target_required"
 
     if user_input.get(CONF_SCREEN_OFF_AT_ZERO):
-        if target_type != TARGET_ANDROID:
+        if target_type not in SCREEN_POWER_TARGETS:
             errors[CONF_SCREEN_OFF_AT_ZERO] = "screen_off_android_only"
         if not user_input.get(CONF_SCREEN_WAKE_SENSOR):
             errors[CONF_SCREEN_WAKE_SENSOR] = "wake_sensor_required"
@@ -211,6 +226,7 @@ def _normalize(user_input: Dict[str, Any]) -> Dict[str, Any]:
     how it was validated."""
     data = dict(user_input)
     data[CONF_NOTIFY_TARGET] = canonical_notify_target(data.get(CONF_NOTIFY_TARGET))
+    data[CONF_LIGHT_ENTITY] = data.get(CONF_LIGHT_ENTITY) or ""
     data[CONF_SCREEN_OFF_AT_ZERO] = bool(
         data.get(CONF_SCREEN_OFF_AT_ZERO, DEFAULT_SCREEN_OFF_AT_ZERO)
     )

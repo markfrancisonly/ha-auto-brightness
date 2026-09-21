@@ -8,11 +8,14 @@ CONF_MAPPING = "map_string"
 CONF_MIN_CHANGE_PERCENT = "min_change_percent"
 CONF_URL_TEMPLATE = "url_template"
 
-# Delivery method — mutually exclusive per config entry: either GET a REST URL,
-# or send a mobile-app companion notification. Android and iOS companion apps
-# use different message + data schemas, so each is its own target type.
+# Delivery method — mutually exclusive per config entry: GET a REST URL, send a
+# mobile-app companion notification, or drive a light entity. Android and iOS
+# companion apps use different message + data schemas, so each is its own
+# target type. A light entity (e.g. a kiosk app that exposes its screen as
+# light.<device>_screen) carries brightness AND power in one entity.
 CONF_TARGET_TYPE = "target_type"
 CONF_NOTIFY_TARGET = "notify_target"
+CONF_LIGHT_ENTITY = "light_entity_id"
 # Checkbox gating the Android screen-power feature. The key predates the
 # threshold and is kept verbatim so stored config entries stay valid.
 CONF_SCREEN_OFF_AT_ZERO = "screen_off_at_zero"
@@ -22,7 +25,10 @@ CONF_SCREEN_ON_GRACE = "screen_on_grace_seconds"
 TARGET_REST = "rest"
 TARGET_ANDROID = "android"
 TARGET_IOS = "ios"
-TARGET_TYPES = (TARGET_REST, TARGET_ANDROID, TARGET_IOS)
+TARGET_LIGHT = "light"
+TARGET_TYPES = (TARGET_REST, TARGET_ANDROID, TARGET_IOS, TARGET_LIGHT)
+# Targets that can also switch the screen's power (see screen_off_at_zero).
+SCREEN_POWER_TARGETS = (TARGET_ANDROID, TARGET_LIGHT)
 
 # Deadband: skip sending when the brightness changes by less than this percent
 # CHANGE relative to the last value actually sent (a real % change, not a % of
@@ -56,6 +62,11 @@ MOBILE_APP_DATA_KEY = {
     TARGET_ANDROID: "command",
     TARGET_IOS: "level",
 }
+
+# Light-entity target: a light's brightness is 1-255 when on, so a mapped 0
+# is delivered as the dimmest level while the screen is on; power is
+# light.turn_on / light.turn_off.
+LIGHT_MIN_BRIGHTNESS = 1
 
 # Android-only screen power commands. ``command_screen_off`` is provided by
 # the user's Android companion-app implementation as the symmetric counterpart

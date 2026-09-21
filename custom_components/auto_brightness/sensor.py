@@ -6,7 +6,7 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.entity import DeviceInfo
 
-from .const import DOMAIN, TARGET_REST
+from .const import DOMAIN, TARGET_REST, TARGET_LIGHT
 
 
 async def async_setup_entry(hass, entry: ConfigEntry, async_add_entities):
@@ -61,6 +61,8 @@ class StatusSensor(SensorEntity):
         # details are debug-log only.
         if self._c.target_type == TARGET_REST:
             attrs["url_template"] = self._c.url_template
+        elif self._c.target_type == TARGET_LIGHT:
+            attrs["light_entity_id"] = self._c.light_entity_id
         else:
             attrs["notify_target"] = self._c.notify_target
 

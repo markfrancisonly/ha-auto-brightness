@@ -30,6 +30,7 @@ from .const import (
     CONF_URL_TEMPLATE,
     CONF_TARGET_TYPE,
     CONF_NOTIFY_TARGET,
+    CONF_LIGHT_ENTITY,
     CONF_SCREEN_OFF_AT_ZERO,
     CONF_SCREEN_WAKE_SENSOR,
     CONF_SCREEN_ON_GRACE,
@@ -40,6 +41,9 @@ from .const import (
     BRIGHTNESS_SCALE,
     TARGET_REST,
     TARGET_ANDROID,
+    TARGET_LIGHT,
+    SCREEN_POWER_TARGETS,
+    LIGHT_MIN_BRIGHTNESS,
     MOBILE_APP_MESSAGE,
     MOBILE_APP_DATA_KEY,
     ANDROID_SCREEN_ON_MESSAGE,
@@ -120,6 +124,7 @@ class Controller:
         self.url_template: str = ""
         self.target_type: str = DEFAULT_TARGET_TYPE
         self.notify_target: str = ""
+        self.light_entity_id: str = ""
         self.screen_off_at_zero: bool = DEFAULT_SCREEN_OFF_AT_ZERO
         self.screen_wake_sensor_entity_id: str = ""
         self.screen_on_grace_seconds: float = DEFAULT_SCREEN_ON_GRACE
@@ -209,6 +214,7 @@ class Controller:
         # Stored targets may be bare ('mobile_app_x') from older versions;
         # qualify to the standard 'notify.mobile_app_x' form on load.
         self.notify_target = canonical_notify_target(data.get(CONF_NOTIFY_TARGET, ""))
+        self.light_entity_id = data.get(CONF_LIGHT_ENTITY, "") or ""
         self.screen_off_at_zero = bool(
             data.get(CONF_SCREEN_OFF_AT_ZERO, DEFAULT_SCREEN_OFF_AT_ZERO)
         )
@@ -223,11 +229,21 @@ class Controller:
 
     @property
     def screen_power_enabled(self) -> bool:
-        """Whether the Android screen-power feature is fully configured."""
+        """Whether the screen-power feature is fully configured (Android
+        companion or light-entity target, plus a wake sensor)."""
         return bool(
             self.screen_off_at_zero
-            and self.target_type == TARGET_ANDROID
+            and self.target_type in SCREEN_POWER_TARGETS
             and self.screen_wake_sensor_entity_id
+        )
+
+    @property
+    def screen_target(self) -> str:
+        """The device the screen-power commands go to: the notify service for
+        the Android companion, the light entity for the light target."""
+        return (
+            self.light_entity_id if self.target_type == TARGET_LIGHT
+            else self.notify_target
         )
 
     # ---- lifecycle ----
@@ -289,14 +305,22 @@ class Controller:
 
     async def async_reload_from_entry(self) -> None:
         new_data = {**self.entry.data, **self.entry.options}
-        new_notify_target = canonical_notify_target(new_data.get(CONF_NOTIFY_TARGET, ""))
+        new_target_type = new_data.get(CONF_TARGET_TYPE, DEFAULT_TARGET_TYPE)
+        if new_target_type == TARGET_LIGHT:
+            new_screen_target = new_data.get(CONF_LIGHT_ENTITY, "") or ""
+        else:
+            new_screen_target = canonical_notify_target(
+                new_data.get(CONF_NOTIFY_TARGET, "")
+            )
         new_screen_power_enabled = bool(
             new_data.get(CONF_SCREEN_OFF_AT_ZERO, DEFAULT_SCREEN_OFF_AT_ZERO)
-            and new_data.get(CONF_TARGET_TYPE, DEFAULT_TARGET_TYPE) == TARGET_ANDROID
+            and new_target_type in SCREEN_POWER_TARGETS
             and new_data.get(CONF_SCREEN_WAKE_SENSOR)
         )
         same_screen_target = bool(
-            new_screen_power_enabled and new_notify_target == self.notify_target
+            new_screen_power_enabled
+            and new_target_type == self.target_type
+            and new_screen_target == self.screen_target
         )
 
         # If options disable the feature or move it to another device, release
@@ -554,6 +578,8 @@ class Controller:
                 return False
             if self.target_type == TARGET_REST:
                 delivered = await self._send_rest(brightness)
+            elif self.target_type == TARGET_LIGHT:
+                delivered = await self._send_light(brightness)
             else:
                 delivered = await self._send_mobile_app(brightness)
 
@@ -662,12 +688,24 @@ class Controller:
             return await self._set_screen_power_locked(screen_on)
 
     async def _set_screen_power_locked(self, screen_on: bool) -> bool:
-        """Send one Android screen command. Caller holds the outbound lock."""
-        message = (
-            ANDROID_SCREEN_ON_MESSAGE if screen_on else ANDROID_SCREEN_OFF_MESSAGE
-        )
-        if not await self._send_notify_payload({"message": message}):
-            return False
+        """Send one screen power command. Caller holds the outbound lock.
+
+        Android companion: command_screen_on / command_screen_off notify
+        messages. Light entity: light.turn_on / light.turn_off. A light is
+        woken WITHOUT a brightness so the device restores its own level, the
+        same way the Android command does; the grace re-check then re-sends
+        the mapped brightness."""
+        if self.target_type == TARGET_LIGHT:
+            service = "turn_on" if screen_on else "turn_off"
+            if not await self._call_light(service, {}):
+                return False
+            message = f"light.{service}"
+        else:
+            message = (
+                ANDROID_SCREEN_ON_MESSAGE if screen_on else ANDROID_SCREEN_OFF_MESSAGE
+            )
+            if not await self._send_notify_payload({"message": message}):
+                return False
 
         self._last_requested_screen_on = screen_on
         self.last_screen_command = message
@@ -708,6 +746,48 @@ class Controller:
             (_LOGGER.debug if repeat else _LOGGER.error)(
                 "AutoBrightness HTTP error%s: %s url=%s",
                 " (repeat)" if repeat else "", e, url,
+            )
+            return False
+
+    async def _send_light(self, brightness: int) -> bool:
+        """Deliver brightness to a light entity: light.turn_on with the level.
+
+        A light cannot carry brightness 0 while on, so a mapped 0 becomes the
+        dimmest level — but only if the screen is currently on. If it is off
+        (or unknown), nothing is sent: turning it on just to dim it would
+        flash the screen, and the power reconcile that follows a 0 is what
+        decides on/off."""
+        level = int(clamp(brightness, 0, BRIGHTNESS_SCALE))
+        if level < LIGHT_MIN_BRIGHTNESS:
+            if self.screen_power_enabled:
+                st = self.hass.states.get(self.light_entity_id)
+                if st is None or st.state != STATE_ON:
+                    return True
+            level = LIGHT_MIN_BRIGHTNESS
+        return await self._call_light("turn_on", {"brightness": level})
+
+    async def _call_light(self, service: str, data: dict[str, Any]) -> bool:
+        """Call light.<service> on the configured entity; shared diagnostics."""
+        if not self.light_entity_id:
+            self._set_status("error", "no_light_entity")
+            _LOGGER.error("AutoBrightness: light target has no light entity configured")
+            return False
+        service_data = {"entity_id": self.light_entity_id, **data}
+        try:
+            await self.hass.services.async_call(
+                "light", service, service_data, blocking=True
+            )
+            self._clear_delivery_error()
+            _LOGGER.debug("AutoBrightness light.%s -> %s", service, service_data)
+            self._notify()
+            return True
+        except Exception as e:
+            msg = str(e)
+            repeat = self.status == "error" and self.last_error == msg
+            self._set_status("error", msg)
+            (_LOGGER.debug if repeat else _LOGGER.error)(
+                "AutoBrightness light error%s: %s entity=%s",
+                " (repeat)" if repeat else "", e, self.light_entity_id,
             )
             return False
 
