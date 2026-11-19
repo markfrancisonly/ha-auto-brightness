@@ -107,6 +107,7 @@ class Controller:
         self.entry = entry
         self._unsub_state: Optional[Callable[[], None]] = None
         self._unsub_wake_sensor: Optional[Callable[[], None]] = None
+        self._unsub_light: Optional[Callable[[], None]] = None
         self._pairs = []
         self._last_sent_brightness: Optional[int] = None
         self._send_task: Optional[asyncio.Task] = None
@@ -259,6 +260,14 @@ class Controller:
                 [self.screen_wake_sensor_entity_id],
                 self._handle_wake_sensor_event,
             )
+        if (
+            self.target_type == TARGET_LIGHT
+            and self.light_entity_id
+            and self._unsub_light is None
+        ):
+            self._unsub_light = async_track_state_change_event(
+                self.hass, [self.light_entity_id], self._handle_light_event
+            )
 
         st = self.hass.states.get(self.sensor_entity_id)
         if st and st.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
@@ -278,6 +287,9 @@ class Controller:
         if self._unsub_wake_sensor:
             self._unsub_wake_sensor()
             self._unsub_wake_sensor = None
+        if self._unsub_light:
+            self._unsub_light()
+            self._unsub_light = None
         self._cancel_grace_recheck()
         if self._send_task:
             task = self._send_task
@@ -393,6 +405,23 @@ class Controller:
             if self.screen_on_grace_seconds > 0:
                 self._schedule_grace_recheck(self._grace_remaining())
         # Unknown/unavailable wake sensor: no data, no action.
+
+    async def _handle_light_event(self, event) -> None:
+        """A target light back from unavailable (device restart or reconnect)
+        has its own screen state and brightness, not the last ones sent, so the
+        dedup memory is dropped and the current light level applied again."""
+        if not self._active:
+            return
+        old = event.data.get("old_state")
+        new = event.data.get("new_state")
+        if new is None or new.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return
+        if old is not None and old.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            return
+        async with self._outbound_lock:
+            self._last_requested_screen_on = None
+            self._last_sent_brightness = None
+        await self._follow_lux_procedure()
 
     async def _apply_from_state(self, raw: str) -> None:
         try:
