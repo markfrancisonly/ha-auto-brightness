@@ -409,19 +409,39 @@ class Controller:
     async def _handle_light_event(self, event) -> None:
         """A target light back from unavailable (device restart or reconnect)
         has its own screen state and brightness, not the last ones sent, so the
-        dedup memory is dropped and the current light level applied again."""
+        dedup memory is dropped and the current light level applied again.
+
+        A screen turned on by anything else (a tap, the power key, a remote
+        viewer) is a wake like motion: held on for the grace period, then the
+        light level decides."""
         if not self._active:
             return
         old = event.data.get("old_state")
         new = event.data.get("new_state")
         if new is None or new.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
             return
-        if old is not None and old.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+        if old is None or old.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            async with self._outbound_lock:
+                self._last_requested_screen_on = None
+                self._last_sent_brightness = None
+            await self._follow_lux_procedure()
             return
+        if not (
+            self.screen_power_enabled
+            and old.state == STATE_OFF
+            and new.state == STATE_ON
+        ):
+            return
+        # Our own ON holds the lock until it has recorded itself.
         async with self._outbound_lock:
-            self._last_requested_screen_on = None
-            self._last_sent_brightness = None
-        await self._follow_lux_procedure()
+            if self._last_requested_screen_on is True:
+                return
+            self._last_requested_screen_on = True
+        self._mark_screen_on_grace()
+        if self.screen_on_grace_seconds > 0:
+            self._schedule_grace_recheck(self._grace_remaining())
+        else:
+            await self._follow_lux_procedure()
 
     async def _apply_from_state(self, raw: str) -> None:
         try:
