@@ -1,12 +1,11 @@
 {
   "domain": "auto_brightness",
   "name": "Auto Brightness",
-  "version": "2026.11.1",
-  "documentation": "https://example.invalid/auto_brightness",
+  "codeowners": ["@markfrancisonly"],
   "config_flow": true,
+  "documentation": "https://github.com/markfrancisonly/ha-auto-brightness#readme",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/markfrancisonly/ha-auto-brightness/issues",
   "requirements": [],
-  "codeowners": [
-    "@chatgpt"
-  ],
-  "iot_class": "local_push"
+  "version": "2026.11.1"
 }
