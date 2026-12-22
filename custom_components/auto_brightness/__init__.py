@@ -62,15 +62,15 @@ from .helpers import (
 
 _LOGGER = logging.getLogger(__name__)
 
+PLATFORMS = [Platform.SENSOR, Platform.BUTTON, Platform.NUMBER]
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     controller = Controller(hass, entry)
     try:
         await controller.async_start()
         hass.data.setdefault(DOMAIN, {})[entry.entry_id] = controller
-        await hass.config_entries.async_forward_entry_setups(
-            entry, [Platform.SENSOR, Platform.BUTTON, Platform.NUMBER]
-        )
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
         hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
         await controller.async_stop()
@@ -81,9 +81,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    ok = await hass.config_entries.async_unload_platforms(
-        entry, [Platform.SENSOR, Platform.BUTTON, Platform.NUMBER]
-    )
+    ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if not ok:
         return False
 
@@ -96,8 +94,17 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     controller: Controller | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    if controller:
-        await controller.async_reload_from_entry()
+    if not controller:
+        return
+    old_name = controller.name
+    await controller.async_reload_from_entry()
+    if controller.name == old_name:
+        return
+    # Entities take their names when added. Only they are reloaded: unloading the
+    # controller would wake the screen.
+    await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    hass.config_entries.async_update_entry(entry, title=controller.name)
 
 
 class Controller:
