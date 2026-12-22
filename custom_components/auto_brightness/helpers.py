@@ -1,6 +1,14 @@
 from __future__ import annotations
 
-from typing import List, Tuple
+import math
+from typing import Any, List, Tuple
+
+def parse_number(value: Any) -> float:
+    """float() that also refuses nan and inf: neither is a light level."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"Not a finite number: {value}")
+    return number
 
 def parse_map_string(map_string: str) -> List[Tuple[float, float]]:
     """Parse 'src:dst, src:dst' into sorted (src, dst) float pairs."""
@@ -15,8 +23,8 @@ def parse_map_string(map_string: str) -> List[Tuple[float, float]]:
             raise ValueError(f"Invalid mapping entry '{part}'")
         a, b = part.split(":", 1)
         try:
-            src = float(a.strip())
-            dst = float(b.strip())
+            src = parse_number(a.strip())
+            dst = parse_number(b.strip())
         except Exception as e:
             raise ValueError(f"Invalid number in mapping '{part}': {e}") from e
         pairs.append((src, dst))

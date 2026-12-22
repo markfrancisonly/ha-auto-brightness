@@ -51,6 +51,7 @@ from .const import (
 )
 from .helpers import (
     parse_map_string,
+    parse_number,
     interpolate_target,
     clamp,
     canonical_notify_target,
@@ -274,14 +275,7 @@ class Controller:
             )
 
         st = self.hass.states.get(self.sensor_entity_id)
-        if st and st.state not in (STATE_UNKNOWN, STATE_UNAVAILABLE):
-            await self._apply_from_state(st.state)
-        else:
-            # No light-sensor data: stop processing. Brightness and screen
-            # power are never changed without data that supports it; recovery
-            # comes from the wake sensor, a manual wake, or the sensor
-            # returning.
-            self._set_status("waiting for sensor")
+        await self._apply_from_state(st.state if st else None)
 
     async def async_stop(self) -> None:
         self._active = False
@@ -374,8 +368,7 @@ class Controller:
         ns = event.data.get("new_state")
         if event_entity_id and self.hass.states.get(self.sensor_entity_id) is not ns:
             return
-        if ns:
-            await self._apply_from_state(ns.state)
+        await self._apply_from_state(ns.state if ns else None)
 
     async def _handle_wake_sensor_event(self, event) -> None:
         """Reconcile screen power when the configured wake sensor changes."""
@@ -457,10 +450,10 @@ class Controller:
         else:
             await self._follow_lux_procedure()
 
-    async def _apply_from_state(self, raw: str) -> None:
+    async def _apply_from_state(self, raw: Optional[str]) -> None:
         try:
-            src = float(raw)  # source is not clamped
-        except Exception:
+            src = parse_number(raw)  # source is not clamped
+        except (TypeError, ValueError):
             # Non-numeric / unavailable light sensor: STOP. No brightness and
             # no screen-power command is ever sent without supporting data —
             # a camera-fed lux source dies with the screen, and acting on its
@@ -468,6 +461,8 @@ class Controller:
             # sensor), a manual wake, or the sensor returning resumes control.
             # The sensor state itself conveys this condition; last_error stays
             # reserved for actual REST/notify delivery failures.
+            self.last_source = None
+            self.last_target = None
             self._set_status("waiting for sensor")
             return
 
@@ -545,7 +540,7 @@ class Controller:
         if lux_state is None or lux_state.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
             return False
         try:
-            lux = float(lux_state.state)
+            lux = parse_number(lux_state.state)
         except (TypeError, ValueError):
             return False
         brightness = self.output_setpoint
@@ -806,7 +801,9 @@ class Controller:
     def _clear_delivery_error(self) -> None:
         """Clear a previous outbound error after a successful delivery."""
         if self.status == "error":
-            self._set_status("active")
+            self._set_status(
+                "active" if self.last_source is not None else "waiting for sensor"
+            )
         elif self.last_error is not None:
             self.last_error = None
             self._notify()
