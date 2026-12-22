@@ -611,17 +611,19 @@ class Controller:
                 # Screen power is reconciled only after brightness delivery.
                 # Power failures remain independently retryable on a repeated
                 # (brightness-deduped) source or wake-sensor event.
-                if await self._send_brightness(value):
+                sent = await self._send_brightness(value)
+                if sent:
                     # Surface the delivered change on the status sensor.
                     self._record_sent(source, value)
-                    if self.screen_power_enabled:
-                        await self._async_reconcile_screen_power(value)
+                if sent is not False and self.screen_power_enabled:
+                    await self._async_reconcile_screen_power(value)
         finally:
             self._send_task = None
 
-    async def _send_brightness(self, brightness: int) -> bool:
+    async def _send_brightness(self, brightness: int) -> Optional[bool]:
         """Dispatch to the configured target (mutually exclusive). Returns True
-        only if the value was actually delivered."""
+        only if the value was actually delivered, None if there was nothing to
+        send (see _send_light)."""
         async with self._outbound_lock:
             if not self._active:
                 return False
@@ -798,20 +800,20 @@ class Controller:
             )
             return False
 
-    async def _send_light(self, brightness: int) -> bool:
+    async def _send_light(self, brightness: int) -> Optional[bool]:
         """Deliver brightness to a light entity: light.turn_on with the level.
 
         A light cannot carry brightness 0 while on, so a mapped 0 becomes the
         dimmest level — but only if the screen is currently on. If it is off
-        (or unknown), nothing is sent: turning it on just to dim it would
-        flash the screen, and the power reconcile that follows a 0 is what
-        decides on/off."""
+        (or unknown), nothing is sent and None returned: turning it on just to
+        dim it would flash the screen, and the power reconcile that follows a 0
+        is what decides on/off."""
         level = int(clamp(brightness, 0, BRIGHTNESS_SCALE))
         if level < LIGHT_MIN_BRIGHTNESS:
             if self.screen_power_enabled:
                 st = self.hass.states.get(self.light_entity_id)
                 if st is None or st.state != STATE_ON:
-                    return True
+                    return None
             level = LIGHT_MIN_BRIGHTNESS
         return await self._call_light("turn_on", {"brightness": level})
 
