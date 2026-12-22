@@ -344,6 +344,12 @@ class Controller:
             self._last_requested_screen_on if same_screen_target else None
         )
         self._load_config(self.entry)
+        # A running hold belongs to its screen and is no longer than the new grace.
+        self._grace_until = (
+            min(self._grace_until, time.monotonic() + self.screen_on_grace_seconds)
+            if same_screen_target
+            else 0.0
+        )
         # The delivery target (rest<->mobile, url, or notify service) may have
         # changed; drop the dedup memory so the current brightness is re-sent to
         # the new target even if the mapped value is unchanged.
