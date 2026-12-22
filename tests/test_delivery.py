@@ -68,6 +68,15 @@ async def test_manual_level_recovering_from_an_error_still_waits_for_the_sensor(
         assert hass.states.get(STATUS).state == expected
 
 
+async def test_android_screen_is_turned_on_at_startup(hass, setup):
+    calls = async_mock_service(hass, "notify", "mobile_app_desk")
+    await setup(lux="100", **ANDROID)
+    assert [call.data["message"] for call in calls] == [
+        "command_screen_brightness_level",
+        "command_screen_on",
+    ]
+
+
 async def test_android_manual_level_wakes_then_sets(hass, setup):
     calls = async_mock_service(hass, "notify", "mobile_app_desk")
     await setup(**ANDROID)

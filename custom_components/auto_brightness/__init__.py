@@ -692,13 +692,11 @@ class Controller:
             # whether it is safe to issue screen-off.
             if delivered:
                 self._last_sent_brightness = int(brightness)
-                if (
-                    self.target_type == TARGET_LIGHT
-                    and brightness > 0
-                    and (
-                        self._last_requested_screen_on is not True
-                        or self._turned_off_elsewhere
-                    )
+                if self.target_type != TARGET_LIGHT:
+                    pass  # a brightness command leaves the screen's power as it is
+                elif brightness > 0 and (
+                    self._last_requested_screen_on is not True
+                    or self._turned_off_elsewhere
                 ):
                     # light.turn_on with a level also turned the screen on.
                     self._record_screen_power(True)
