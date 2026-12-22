@@ -414,6 +414,7 @@ class Controller:
             # there so a transition cannot be lost while the opposite screen
             # command is in flight. Start the hold first so an OFF already
             # queued behind the lock observes it and defers.
+            self._retire_manual_level()
             self._hold_screen_on()
             await self._async_set_screen_power(
                 screen_on=True, require_active=True
@@ -461,10 +462,18 @@ class Controller:
             self._turned_off_elsewhere = not is_on
             self.last_action = "screen on" if is_on else "screen off"
             if is_on:
+                self._retire_manual_level()
                 self._hold_screen_on()
             else:
                 self._end_hold()
         self._notify()
+
+    def _retire_manual_level(self) -> None:
+        """A wake ends a level set by hand. Without light-sensor data that leaves
+        no level at all, so an old "off now" cannot turn the screen off again."""
+        self._target_is_manual = False
+        if self.last_source is None:
+            self.last_target = None
 
     def _take_awaited_report(self, is_on: bool) -> bool:
         """Whether a light's new state is the report of one of our commands.
@@ -529,23 +538,17 @@ class Controller:
         self.last_target = value
         self._target_is_manual = True
         self._notify()
-        if self.screen_power_enabled:
-            if value > 0:
-                # A manual Apply of a positive brightness takes the SAME path as
-                # a motion wake: turn the screen on, hold it for the grace
-                # period, then re-evaluate (lapsing back to the lux-mapped
-                # brightness / off, like a motion wake does).
-                self._hold_screen_on()
-                if self.target_type != TARGET_LIGHT:
-                    # A light is turned on by the level itself.
-                    await self._async_set_screen_power(
-                        screen_on=True, require_active=True, force=True
-                    )
-            else:
-                # Apply of 0 is an explicit "off now": cancel any active hold so
-                # the post-send reconcile powers the screen off (unless motion
-                # is currently holding it on).
-                self._end_hold()
+        if self.screen_power_enabled and value > 0:
+            # A manual Apply of a positive brightness takes the SAME path as a
+            # motion wake: turn the screen on, hold it for the grace period, then
+            # re-evaluate (lapsing back to the lux-mapped brightness / off, like
+            # a motion wake does).
+            self._hold_screen_on()
+            if self.target_type != TARGET_LIGHT:
+                # A light is turned on by the level itself.
+                await self._async_set_screen_power(
+                    screen_on=True, require_active=True, force=True
+                )
         self._queue_send_brightness(self.last_source, value, manual=True)
 
     async def async_apply_output(self) -> None:
@@ -669,6 +672,11 @@ class Controller:
                 return False
             if not manual and brightness != self.last_target:
                 return None  # superseded, or the sensor lost, while waiting
+            if manual and brightness == 0:
+                # An explicit "off now" ends any hold, also one started by the
+                # command it waited for, so the reconcile after it powers the
+                # screen off (unless motion is holding it on).
+                self._end_hold()
             # Unknown until delivered: a failed, skipped or cancelled level does
             # not stop the next one from being sent.
             self._last_sent_brightness = None
@@ -694,6 +702,8 @@ class Controller:
                 ):
                     # light.turn_on with a level also turned the screen on.
                     self._record_screen_power(True)
+                elif self._last_requested_screen_on is None:
+                    self._last_requested_screen_on = True  # on already, and dimmed
             return delivered
 
     async def _async_reconcile_screen_power(self, brightness: int) -> bool:

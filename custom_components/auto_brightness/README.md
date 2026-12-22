@@ -91,6 +91,8 @@ is no iOS or REST equivalent.
 - **Apply Brightness / setting the Brightness number** to a positive value
   takes the same path as a motion wake: the screen turns on and is held for the
   grace period, then re-evaluated (lapsing back to the mapped brightness / off).
+  Setting it to `0` turns the screen off now, unless motion is holding it on;
+  the next wake or light reading ends that.
 - **No data, no action.** If the light sensor is unknown, unavailable or
   non-numeric, processing stops (status `waiting for sensor`): no brightness
   and no screen-power command is sent until numeric data returns. Likewise an
