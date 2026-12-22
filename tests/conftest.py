@@ -36,11 +36,14 @@ class Screen(LightEntity):
         self.calls: list[tuple[str, int | None]] = []
         self.gate: asyncio.Event | None = None  # commands wait here when set
         self.reports_late = False  # state follows after the command returns
+        self.held_reports: list[bool] | None = None  # or only on release_reports
 
     async def _set(self, is_on: bool) -> None:
         if self.gate:
             await self.gate.wait()
-        if self.reports_late:
+        if self.held_reports is not None:
+            self.held_reports.append(is_on)
+        elif self.reports_late:
             self.hass.loop.call_soon(self.changed_by_someone, is_on)
         else:
             self.changed_by_someone(is_on)
@@ -59,6 +62,11 @@ class Screen(LightEntity):
         """The screen changed, by our command or by a tap or the power key."""
         self._attr_is_on = is_on
         self.async_write_ha_state()
+
+    def release_reports(self) -> None:
+        reports, self.held_reports = self.held_reports, None
+        for is_on in reports:
+            self.changed_by_someone(is_on)
 
     def take(self) -> list[tuple[str, int | None]]:
         """The commands since the last look."""

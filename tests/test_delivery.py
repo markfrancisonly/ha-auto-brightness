@@ -32,6 +32,22 @@ async def test_rest_refusal_is_an_error_and_is_retried(
     assert hass.states.get(STATUS).state == "active  100.1 → 100"
 
 
+async def test_failed_manual_level_is_retried(hass, setup, report, aioclient_mock):
+    aioclient_mock.get(URL.format(100), text="ok")
+    await setup(lux="100", **REST)
+    for status, act in ((500, None), (200, "100.1")):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(URL.format(100), status=status)
+        if act:
+            await report(LUX, act)
+        else:
+            await hass.services.async_call(
+                "number", "set_value", {"entity_id": NUMBER, "value": 100}, blocking=True
+            )
+            await hass.async_block_till_done()
+    assert hass.states.get(STATUS).state == "active  100.1 → 100"
+
+
 async def test_rest_timeout_says_what_happened(hass, setup, aioclient_mock):
     aioclient_mock.get(URL.format(100), exc=TimeoutError())
     await setup(lux="100", **REST)

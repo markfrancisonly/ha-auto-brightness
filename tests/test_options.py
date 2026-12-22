@@ -53,6 +53,13 @@ async def test_optional_fields_can_be_cleared(hass, screen, setup, aioclient_moc
     assert entry.options["screen_wake_sensor_entity_id"] == ""
 
 
+async def test_cleared_url_stays_cleared(hass, screen, setup):
+    entry = await setup(url_template="http://kiosk.test/{brightness}")
+    await submit(hass, entry, drop=("url_template",))
+    await submit(hass, entry)
+    assert entry.options["url_template"] == ""
+
+
 async def test_required_field_of_the_method_cannot_be_cleared(hass, screen, setup):
     entry = await setup(url_template="http://kiosk.test/{brightness}")
     result = await submit(hass, entry, drop=("light_entity_id",))
