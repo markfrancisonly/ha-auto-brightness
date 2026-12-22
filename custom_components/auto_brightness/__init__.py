@@ -263,13 +263,10 @@ class Controller:
         )
 
     @property
-    def _delivery_target(self) -> tuple[str, str, str, str]:
-        return (
-            self.target_type,
-            self.url_template,
-            self.notify_target,
-            self.light_entity_id,
-        )
+    def _delivery_target(self) -> tuple[str, str]:
+        if self.target_type == TARGET_REST:
+            return self.target_type, self.url_template
+        return self.target_type, self.screen_target
 
     # ---- lifecycle ----
     async def async_start(self) -> None:
