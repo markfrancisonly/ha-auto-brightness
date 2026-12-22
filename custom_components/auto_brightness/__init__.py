@@ -113,6 +113,7 @@ class Controller:
         self._last_sent_brightness: Optional[int] = None
         self._send_task: Optional[asyncio.Task] = None
         self._pending_value: Optional[int] = None
+        self._pending_force = False  # send it even within the deadband
         # Source (lux) paired with _pending_value, carried through the send
         # queue so the status sensor can show the input that drove an output.
         self._pending_source: Optional[float] = None
@@ -505,7 +506,9 @@ class Controller:
                 self._mark_screen_on_grace()
                 if self.target_type != TARGET_LIGHT:
                     # A light is turned on by the level itself.
-                    await self._async_set_screen_power(screen_on=True, force=True)
+                    await self._async_set_screen_power(
+                        screen_on=True, require_active=True, force=True
+                    )
                 if self.screen_on_grace_seconds > 0:
                     self._schedule_grace_recheck(self._grace_remaining())
             else:
@@ -514,8 +517,7 @@ class Controller:
                 # is currently holding it on).
                 self._grace_until = 0.0
                 self._cancel_grace_recheck()
-        self._last_sent_brightness = None
-        await self._queue_send_brightness(self.last_source, value)
+        await self._queue_send_brightness(self.last_source, value, force=True)
 
     async def async_apply_output(self) -> None:
         """Send the Output brightness to the device now — manual apply.
@@ -566,7 +568,9 @@ class Controller:
         return True
 
     # ---- outbound ----
-    async def _queue_send_brightness(self, source: Optional[float], target: int) -> None:
+    async def _queue_send_brightness(
+        self, source: Optional[float], target: int, *, force: bool = False
+    ) -> None:
         if not self._active:
             return
         # Always retain the latest computed value (with the source that drove
@@ -574,6 +578,7 @@ class Controller:
         # a service call cannot be lost.
         self._pending_value = target
         self._pending_source = source
+        self._pending_force = force
         if self._send_task and not self._send_task.done():
             return
 
@@ -614,7 +619,7 @@ class Controller:
                 self._pending_value = None
                 self._pending_source = None
 
-                if not self._should_send_brightness(value):
+                if not self._pending_force and not self._should_send_brightness(value):
                     if self.screen_power_enabled:
                         await self._async_reconcile_screen_power(value)
                     continue
@@ -727,6 +732,8 @@ class Controller:
 
     def _schedule_grace_recheck(self, delay: float) -> None:
         self._cancel_grace_recheck()
+        if not self._active:
+            return
         self._unsub_grace = async_call_later(
             self.hass, delay + 0.5, self._handle_grace_expired
         )
