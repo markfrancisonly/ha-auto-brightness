@@ -209,3 +209,59 @@ async def test_options_that_keep_the_target_send_nothing(hass, screen, setup):
     screen.take()
     await submit(hass, entry, min_change_percent=10)
     assert screen.take() == []
+
+
+@pytest.mark.parametrize("woken_by", ["motion", "tap"])
+@pytest.mark.parametrize("sensor_lost", ["before the wake", "after the wake"])
+async def test_manual_off_does_not_outlive_a_wake(
+    hass, screen, setup, report, wait, woken_by, sensor_lost
+):
+    await setup(lux="100")
+    await _set_number(hass, 0)
+    await hass.async_block_till_done()
+    assert screen.take()[-1] == ("off", None)
+    if sensor_lost == "before the wake":
+        await report(LUX, "unavailable")
+    if woken_by == "tap":
+        screen.changed_by_someone(True)
+        await hass.async_block_till_done()
+    else:
+        await report(MOTION, "on")
+    await report(LUX, "unavailable")
+    await wait(GRACE + 1)
+    screen.take()
+    await report(MOTION, "on")
+    await report(MOTION, "off")
+    await wait(GRACE + 1)
+    assert ("off", None) not in screen.take()
+
+
+async def test_manual_off_wins_over_a_level_still_being_sent(hass, screen, setup):
+    await setup()
+    screen.gate = asyncio.Event()
+    await _while_blocked(hass, manual=40)
+    await _while_blocked(hass, manual=0)
+    screen.gate.set()
+    await hass.async_block_till_done()
+    assert screen.take()[-1] == ("off", None)
+
+
+async def test_clearing_an_unused_target_sends_nothing(
+    hass, screen, setup, off_by_hand
+):
+    entry = await setup(lux="100", url_template="http://kiosk.test/{brightness}")
+    await off_by_hand()
+    await submit(hass, entry, drop=("url_template",))
+    assert screen.take() == []
+
+
+async def test_manual_off_right_after_a_start_without_data(
+    hass, screen, setup, report
+):
+    screen.changed_by_someone(True)
+    await setup(lux="unavailable", motion="on")
+    await _set_number(hass, 0)
+    await hass.async_block_till_done()
+    assert screen.take() == [("on", 1)]
+    await report(MOTION, "off")
+    assert screen.take() == [("off", None)]
