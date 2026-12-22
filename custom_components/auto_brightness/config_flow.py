@@ -96,6 +96,12 @@ def _mobile_app_targets(hass: HomeAssistant) -> List[Dict[str, str]]:
     return options
 
 
+def _clearable(key: str, value: Any) -> vol.Optional:
+    """An optional field pre-filled with ``value``. A default would put the old
+    value back when the user clears the field."""
+    return vol.Optional(key, description={"suggested_value": value or None})
+
+
 def _build_schema(hass: HomeAssistant, d: Dict[str, Any]) -> vol.Schema:
     """Build the shared config/options schema, pre-filled from ``d``."""
     mobile_targets = _mobile_app_targets(hass)
@@ -106,27 +112,13 @@ def _build_schema(hass: HomeAssistant, d: Dict[str, Any]) -> vol.Schema:
     else:
         sensor_key = vol.Required(CONF_SENSOR_ENTITY)
 
-    if d.get(CONF_SCREEN_WAKE_SENSOR):
-        wake_sensor_key = vol.Optional(
-            CONF_SCREEN_WAKE_SENSOR, default=d[CONF_SCREEN_WAKE_SENSOR]
-        )
-    else:
-        wake_sensor_key = vol.Optional(CONF_SCREEN_WAKE_SENSOR)
-
-    if d.get(CONF_LIGHT_ENTITY):
-        light_key = vol.Optional(CONF_LIGHT_ENTITY, default=d[CONF_LIGHT_ENTITY])
-    else:
-        light_key = vol.Optional(CONF_LIGHT_ENTITY)
-
     # Pre-fill the companion dropdown only with a device that still exists.
     # A stored target whose companion registration was removed (the tablet
     # moved to another delivery method) would otherwise be validated against
     # the current device list on every save and block the whole form.
     stored_notify = canonical_notify_target(d.get(CONF_NOTIFY_TARGET, ""))
-    if stored_notify and any(o["value"] == stored_notify for o in mobile_targets):
-        notify_key = vol.Optional(CONF_NOTIFY_TARGET, default=stored_notify)
-    else:
-        notify_key = vol.Optional(CONF_NOTIFY_TARGET)
+    if not any(o["value"] == stored_notify for o in mobile_targets):
+        stored_notify = ""
 
     return vol.Schema(
         {
@@ -147,13 +139,13 @@ def _build_schema(hass: HomeAssistant, d: Dict[str, Any]) -> vol.Schema:
                 )
             ),
             # Used only when target type is REST.
-            vol.Optional(
-                CONF_URL_TEMPLATE, default=d.get(CONF_URL_TEMPLATE) or DEFAULT_URL_TEMPLATE
-            ): TextSelector(TextSelectorConfig(multiline=False)),
+            _clearable(CONF_URL_TEMPLATE, d.get(CONF_URL_TEMPLATE)): TextSelector(
+                TextSelectorConfig(multiline=False)
+            ),
             # Used only when target type is a mobile-app companion. Pure dropdown
             # of registered companion DEVICE names (label); the notify service is
             # stored as the value but never shown.
-            notify_key: SelectSelector(
+            _clearable(CONF_NOTIFY_TARGET, stored_notify): SelectSelector(
                 SelectSelectorConfig(
                     options=mobile_targets,
                     custom_value=False,
@@ -162,7 +154,9 @@ def _build_schema(hass: HomeAssistant, d: Dict[str, Any]) -> vol.Schema:
             ),
             # Used only when target type is a light entity (e.g. a kiosk app's
             # light.<device>_screen): brightness and power in one entity.
-            light_key: EntitySelector(EntitySelectorConfig(domain=["light"])),
+            _clearable(CONF_LIGHT_ENTITY, d.get(CONF_LIGHT_ENTITY)): EntitySelector(
+                EntitySelectorConfig(domain=["light"])
+            ),
             # Deadband: min % change (of 0-255) before a send.
             vol.Optional(
                 CONF_MIN_CHANGE_PERCENT,
@@ -180,9 +174,9 @@ def _build_schema(hass: HomeAssistant, d: Dict[str, Any]) -> vol.Schema:
                     d.get(CONF_SCREEN_OFF_AT_ZERO, DEFAULT_SCREEN_OFF_AT_ZERO)
                 ),
             ): BooleanSelector(),
-            wake_sensor_key: EntitySelector(
-                EntitySelectorConfig(domain=["binary_sensor"])
-            ),
+            _clearable(
+                CONF_SCREEN_WAKE_SENSOR, d.get(CONF_SCREEN_WAKE_SENSOR)
+            ): EntitySelector(EntitySelectorConfig(domain=["binary_sensor"])),
             vol.Optional(
                 CONF_SCREEN_ON_GRACE,
                 default=float(d.get(CONF_SCREEN_ON_GRACE, DEFAULT_SCREEN_ON_GRACE)),
@@ -233,6 +227,7 @@ def _normalize(user_input: Dict[str, Any]) -> Dict[str, Any]:
     how it was validated."""
     data = dict(user_input)
     data[CONF_NOTIFY_TARGET] = canonical_notify_target(data.get(CONF_NOTIFY_TARGET))
+    data[CONF_URL_TEMPLATE] = data.get(CONF_URL_TEMPLATE) or ""
     data[CONF_LIGHT_ENTITY] = data.get(CONF_LIGHT_ENTITY) or ""
     data[CONF_SCREEN_OFF_AT_ZERO] = bool(
         data.get(CONF_SCREEN_OFF_AT_ZERO, DEFAULT_SCREEN_OFF_AT_ZERO)
@@ -276,7 +271,7 @@ class AutoBrightnessConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 data = _normalize(user_input)
                 return self.async_create_entry(title=data[CONF_NAME], data=data)
 
-        defaults = user_input or {}
+        defaults = user_input or {CONF_URL_TEMPLATE: DEFAULT_URL_TEMPLATE}
         return self.async_show_form(
             step_id="user", data_schema=_build_schema(self.hass, defaults), errors=errors
         )
