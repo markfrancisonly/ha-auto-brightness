@@ -67,6 +67,9 @@ MOBILE_APP_DATA_KEY = {
 # is delivered as the dimmest level while the screen is on; power is
 # light.turn_on / light.turn_off.
 LIGHT_MIN_BRIGHTNESS = 1
+# A light reports a new state shortly after our command returns. Within this
+# time such a report is taken for ours, not for someone at the screen.
+LIGHT_REPORT_TIMEOUT = 2  # seconds
 
 # Android-only screen power commands. ``command_screen_off`` is provided by
 # the user's Android companion-app implementation as the symmetric counterpart

@@ -44,6 +44,7 @@ from .const import (
     TARGET_LIGHT,
     SCREEN_POWER_TARGETS,
     LIGHT_MIN_BRIGHTNESS,
+    LIGHT_REPORT_TIMEOUT,
     MOBILE_APP_MESSAGE,
     MOBILE_APP_DATA_KEY,
     ANDROID_SCREEN_ON_MESSAGE,
@@ -119,18 +120,18 @@ class Controller:
         self._pairs = []
         self._last_sent_brightness: Optional[int] = None
         self._send_task: Optional[asyncio.Task] = None
-        self._pending_value: Optional[int] = None
-        self._pending_force = False  # send it even within the deadband
-        # Source (lux) paired with _pending_value, carried through the send
-        # queue so the status sensor can show the input that drove an output.
-        self._pending_source: Optional[float] = None
+        # Brightness waiting to be sent, as (target, source, manual). The source
+        # (lux) lets the status sensor show the input that drove an output.
+        self._pending: list[tuple[int, Optional[float], bool]] = []
         self._outbound_lock = asyncio.Lock()
         self._last_requested_screen_on: Optional[bool] = None
         # A light screen we want on that something else turned off. It stays off
         # until a wake or a new brightness; unchanged readings do not relight it.
         self._turned_off_elsewhere = False
+        # Our power commands a light has yet to report: (screen on, sent at).
+        self._awaited_reports: list[tuple[bool, float]] = []
         self._active = False
-        self._grace_until: float = 0.0
+        self._awake_since: Optional[float] = None
         self._unsub_grace: Optional[Callable[[], None]] = None
 
         self.name: str = ""
@@ -150,6 +151,7 @@ class Controller:
         # sensor event. They are NOT what the status sensor shows.
         self.last_source: Optional[float] = None
         self.last_target: Optional[int] = None
+        self._target_is_manual = False
         # "Last change" values: the input/output of the brightness actually
         # DELIVERED. The status sensor reflects only these, so it updates on a
         # real change — not on every input->output remap. See _record_sent.
@@ -260,6 +262,15 @@ class Controller:
             else self.notify_target
         )
 
+    @property
+    def _delivery_target(self) -> tuple[str, str, str, str]:
+        return (
+            self.target_type,
+            self.url_template,
+            self.notify_target,
+            self.light_entity_id,
+        )
+
     # ---- lifecycle ----
     async def async_start(self) -> None:
         self._active = True
@@ -312,8 +323,7 @@ class Controller:
             pass
         # Abandon any queued value; on reload the current sensor state is
         # re-applied fresh, so a stale pending value must not survive.
-        self._pending_value = None
-        self._pending_source = None
+        self._pending = []
         self._set_status("stopped")
 
     async def async_release_screen(self) -> None:
@@ -336,7 +346,8 @@ class Controller:
             and new_data.get(CONF_SCREEN_WAKE_SENSOR)
         )
         same_screen_target = bool(
-            new_screen_power_enabled
+            self.screen_power_enabled
+            and new_screen_power_enabled
             and new_target_type == self.target_type
             and new_screen_target == self.screen_target
         )
@@ -350,26 +361,22 @@ class Controller:
         preserved_screen_state = (
             self._last_requested_screen_on if same_screen_target else None
         )
+        old_target = self._delivery_target
         self._load_config(self.entry)
-        # A running hold belongs to its screen and is no longer than the new grace.
-        self._grace_until = (
-            min(self._grace_until, time.monotonic() + self.screen_on_grace_seconds)
-            if same_screen_target
-            else 0.0
-        )
-        # The delivery target (rest<->mobile, url, or notify service) may have
-        # changed; drop the dedup memory so the current brightness is re-sent to
-        # the new target even if the mapped value is unchanged.
-        self._last_sent_brightness = None
         self._last_requested_screen_on = preserved_screen_state
         if not same_screen_target:
             self._turned_off_elsewhere = False
+            self._awaited_reports = []
+            self._awake_since = None
             self.last_screen_command = None
             # A screen state from the old device is meaningless for the new one
             if self.last_action != "brightness":
                 self.last_action = (
                     "brightness" if self.last_sent_target is not None else None
                 )
+        if self._delivery_target != old_target:
+            # Send the new target the current brightness even if it is unchanged.
+            self._last_sent_brightness = None
         await self.async_start()
 
     # ---- sensor events ----
@@ -394,6 +401,9 @@ class Controller:
         wake_state = self.hass.states.get(self.screen_wake_sensor_entity_id)
         if event_entity_id and wake_state is not event.data.get("new_state"):
             return
+        old_state = event.data.get("old_state")
+        if old_state and wake_state and old_state.state == wake_state.state:
+            return  # only an attribute changed
         self._notify()
 
         if wake_state and wake_state.state == STATE_OFF:
@@ -405,17 +415,12 @@ class Controller:
         elif wake_state and wake_state.state == STATE_ON:
             # ON wakes the screen. Always queue behind the lock and dedupe
             # there so a transition cannot be lost while the opposite screen
-            # command is in flight. Mark the grace deadline first so an OFF
-            # already queued behind the lock observes it and defers.
-            self._mark_screen_on_grace()
+            # command is in flight. Start the hold first so an OFF already
+            # queued behind the lock observes it and defers.
+            self._hold_screen_on()
             await self._async_set_screen_power(
                 screen_on=True, require_active=True
             )
-            # After the wait, re-evaluate from live camera data — even if no
-            # lux event fires meanwhile (the stream may only recover once the
-            # screen is back on).
-            if self.screen_on_grace_seconds > 0:
-                self._schedule_grace_recheck(self._grace_remaining())
         # Unknown/unavailable wake sensor: no data, no action.
 
     async def _handle_light_event(self, event) -> None:
@@ -434,9 +439,12 @@ class Controller:
         if new is None or new.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
             return
         if old is None or old.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+            if self._turned_off_elsewhere and new.state == STATE_OFF:
+                return  # still off, as someone left it
             async with self._outbound_lock:
                 self._last_requested_screen_on = None
                 self._turned_off_elsewhere = False
+                self._awaited_reports = []
                 self._last_sent_brightness = None
             await self._follow_lux_procedure()
             return
@@ -445,24 +453,33 @@ class Controller:
         is_on = new.state == STATE_ON
         # Our own commands hold the lock until they have recorded themselves.
         async with self._outbound_lock:
+            if self._take_awaited_report(is_on):
+                return
             expected_on = (
-                self._last_requested_screen_on is True
-                and not self._turned_off_elsewhere
+                False if self._turned_off_elsewhere else self._last_requested_screen_on
             )
             if is_on == expected_on:
                 return
+            self._last_requested_screen_on = True
             self._turned_off_elsewhere = not is_on
-            if is_on:
-                self._last_requested_screen_on = True
             self.last_action = "screen on" if is_on else "screen off"
+            if is_on:
+                self._hold_screen_on()
+            else:
+                self._end_hold()
         self._notify()
-        if not is_on:
-            return
-        self._mark_screen_on_grace()
-        if self.screen_on_grace_seconds > 0:
-            self._schedule_grace_recheck(self._grace_remaining())
-        else:
-            await self._follow_lux_procedure()
+
+    def _take_awaited_report(self, is_on: bool) -> bool:
+        """Whether a light's new state is the report of one of our commands.
+        Reports come in order; one is missing if the light was already so."""
+        since = time.monotonic() - LIGHT_REPORT_TIMEOUT
+        awaited = [report for report in self._awaited_reports if report[1] > since]
+        states = [screen_on for screen_on, _ in awaited]
+        if is_on not in states:
+            self._awaited_reports = []
+            return False
+        self._awaited_reports = awaited[states.index(is_on) + 1 :]
+        return True
 
     async def _apply_from_state(self, raw: Optional[str]) -> None:
         try:
@@ -475,8 +492,11 @@ class Controller:
             # sensor), a manual wake, or the sensor returning resumes control.
             # The sensor state itself conveys this condition; last_error stays
             # reserved for actual REST/notify delivery failures.
+            # A level set by hand needs no data and stays.
             self.last_source = None
-            self.last_target = None
+            if not self._target_is_manual:
+                self.last_target = None
+            self._pending = [item for item in self._pending if item[2]]
             self._set_status("waiting for sensor")
             return
 
@@ -489,9 +509,10 @@ class Controller:
         # from _record_sent when a brightness change is actually delivered.
         self.last_source = src
         self.last_target = target_i
+        self._target_is_manual = False
         if self.last_error is None:
             self._set_status("active")
-        await self._queue_send_brightness(src, target_i)
+        self._queue_send_brightness(src, target_i)
 
     # ---- button actions ----
     async def async_set_output(self, value: int) -> None:
@@ -509,6 +530,7 @@ class Controller:
         # rejected as "superseded" (it compares the value against last_target,
         # which otherwise still holds the last lux-mapped brightness).
         self.last_target = value
+        self._target_is_manual = True
         self._notify()
         if self.screen_power_enabled:
             if value > 0:
@@ -516,21 +538,18 @@ class Controller:
                 # a motion wake: turn the screen on, hold it for the grace
                 # period, then re-evaluate (lapsing back to the lux-mapped
                 # brightness / off, like a motion wake does).
-                self._mark_screen_on_grace()
+                self._hold_screen_on()
                 if self.target_type != TARGET_LIGHT:
                     # A light is turned on by the level itself.
                     await self._async_set_screen_power(
                         screen_on=True, require_active=True, force=True
                     )
-                if self.screen_on_grace_seconds > 0:
-                    self._schedule_grace_recheck(self._grace_remaining())
             else:
                 # Apply of 0 is an explicit "off now": cancel any active hold so
                 # the post-send reconcile powers the screen off (unless motion
                 # is currently holding it on).
-                self._grace_until = 0.0
-                self._cancel_grace_recheck()
-        await self._queue_send_brightness(self.last_source, value, force=True)
+                self._end_hold()
+        self._queue_send_brightness(self.last_source, value, manual=True)
 
     async def async_apply_output(self) -> None:
         """Send the Output brightness to the device now — manual apply.
@@ -581,17 +600,16 @@ class Controller:
         return True
 
     # ---- outbound ----
-    async def _queue_send_brightness(
-        self, source: Optional[float], target: int, *, force: bool = False
+    def _queue_send_brightness(
+        self, source: Optional[float], target: int, *, manual: bool = False
     ) -> None:
         if not self._active:
             return
-        # Always retain the latest computed value (with the source that drove
-        # it). The worker consumes this in a loop so an update arriving during
-        # a service call cannot be lost.
-        self._pending_value = target
-        self._pending_source = source
-        self._pending_force = force
+        # The latest value replaces what is waiting, except that a reading does
+        # not replace a level set by hand. The worker consumes this in a loop so
+        # an update arriving during a service call cannot be lost.
+        self._pending = [item for item in self._pending if item[2] and not manual]
+        self._pending.append((target, source, manual))
         if self._send_task and not self._send_task.done():
             return
 
@@ -623,39 +641,40 @@ class Controller:
         Responsive by design: every reading is acted on as soon as it arrives
         (subject to the deadband) — there is no fixed update clock. The only
         pacing is natural: while one send is in flight, newer readings coalesce
-        into ``_pending_value`` and the next loop iteration delivers just the
-        latest, so a chatty sensor can never queue unbounded work."""
+        in ``_pending`` and the next loop iteration delivers just the latest, so
+        a chatty sensor can never queue unbounded work."""
         try:
-            while self._pending_value is not None:
-                value = self._pending_value
-                source = self._pending_source
-                self._pending_value = None
-                self._pending_source = None
-
-                if not self._pending_force and not self._should_send_brightness(value):
-                    if self.screen_power_enabled:
-                        await self._async_reconcile_screen_power(value)
-                    continue
-
+            while self._pending:
+                value, source, manual = self._pending.pop(0)
                 # Screen power is reconciled only after brightness delivery.
                 # Power failures remain independently retryable on a repeated
                 # (brightness-deduped) source or wake-sensor event.
-                sent = await self._send_brightness(value)
-                if sent:
-                    # Surface the delivered change on the status sensor.
-                    self._record_sent(source, value)
-                if sent is not False and self.screen_power_enabled:
+                if manual or self._should_send_brightness(value):
+                    sent = await self._send_brightness(value, manual=manual)
+                    if sent is False:
+                        continue
+                    if sent:
+                        # Surface the delivered change on the status sensor.
+                        self._record_sent(source, value)
+                if self.screen_power_enabled:
                     await self._async_reconcile_screen_power(value)
         finally:
             self._send_task = None
 
-    async def _send_brightness(self, brightness: int) -> Optional[bool]:
+    async def _send_brightness(
+        self, brightness: int, *, manual: bool = False
+    ) -> Optional[bool]:
         """Dispatch to the configured target (mutually exclusive). Returns True
         only if the value was actually delivered, None if there was nothing to
-        send (see _send_light)."""
+        send."""
         async with self._outbound_lock:
             if not self._active:
                 return False
+            if not manual and brightness != self.last_target:
+                return None  # superseded, or the sensor lost, while waiting
+            # Unknown until delivered: a failed, skipped or cancelled level does
+            # not stop the next one from being sent.
+            self._last_sent_brightness = None
             if self.target_type == TARGET_REST:
                 delivered = await self._send_rest(brightness)
             elif self.target_type == TARGET_LIGHT:
@@ -677,9 +696,7 @@ class Controller:
                     )
                 ):
                     # light.turn_on with a level also turned the screen on.
-                    self._last_requested_screen_on = True
-                    self._turned_off_elsewhere = False
-                    self._mark_screen_on_grace()
+                    self._record_screen_power(True)
             return delivered
 
     async def _async_reconcile_screen_power(self, brightness: int) -> bool:
@@ -694,9 +711,10 @@ class Controller:
         if not self.screen_power_enabled:
             return True
 
-        # A newer light-level event supersedes the value that was just sent.
-        # Its pending worker iteration will reconcile the latest state.
-        if self.last_target is not None and brightness != self.last_target:
+        # A newer light-level event supersedes the value that was just sent; its
+        # pending worker iteration will reconcile the latest state. Losing the
+        # light sensor supersedes it too: no data, no action.
+        if brightness != self.last_target:
             return True
 
         # Screen power follows the delivered BRIGHTNESS: any positive brightness
@@ -727,16 +745,26 @@ class Controller:
 
     # ---- screen-on grace period ----
     def _grace_remaining(self) -> float:
-        return max(0.0, self._grace_until - time.monotonic())
+        if self._awake_since is None:
+            return 0.0
+        until = self._awake_since + self.screen_on_grace_seconds
+        return max(0.0, until - time.monotonic())
 
-    def _mark_screen_on_grace(self) -> None:
-        """Refresh the hold-on deadline that gates screen OFF.
+    def _hold_screen_on(self) -> None:
+        """Start or refresh the hold that gates screen OFF, and re-evaluate from
+        live data when it ends, even if no lux event fires meanwhile (a camera
+        stream may only recover once the screen is back on).
 
-        Armed by every delivered screen ON (any path) and additionally ahead
+        Started by every delivered screen ON (any path) and additionally ahead
         of a queued wake/Apply ON so an OFF already waiting on the outbound
-        lock observes the deadline and defers."""
-        if self.screen_on_grace_seconds > 0:
-            self._grace_until = time.monotonic() + self.screen_on_grace_seconds
+        lock observes it and defers. Without a grace period nothing is held and
+        the re-evaluation follows at once: a light wakes at its own old level."""
+        self._awake_since = time.monotonic()
+        self._schedule_grace_recheck(self._grace_remaining())
+
+    def _end_hold(self) -> None:
+        self._awake_since = None
+        self._cancel_grace_recheck()
 
     def _cancel_grace_recheck(self) -> None:
         if self._unsub_grace:
@@ -805,18 +833,24 @@ class Controller:
             if not await self._send_notify_payload({"message": message}):
                 return False
 
-        self._last_requested_screen_on = screen_on
-        self._turned_off_elsewhere = False
+        self._record_screen_power(screen_on)
         self.last_screen_command = message
         self.last_action = "screen on" if screen_on else "screen off"
-        if screen_on:
-            # Every delivered screen ON arms the hold-off gate, no matter which
-            # path requested it: a screen OFF cannot be sent until the grace
-            # period elapses. Brightness deliveries (including 0) still flow
-            # immediately — only the OFF command itself is gated.
-            self._mark_screen_on_grace()
         self._notify()
         return True
+
+    def _record_screen_power(self, screen_on: bool) -> None:
+        """Remember a delivered power command. Caller holds the outbound lock."""
+        self._last_requested_screen_on = screen_on
+        self._turned_off_elsewhere = False
+        if self.target_type == TARGET_LIGHT:
+            self._awaited_reports.append((screen_on, time.monotonic()))
+        if screen_on:
+            # Every delivered screen ON starts the hold, no matter which path
+            # requested it: a screen OFF cannot be sent until the grace period
+            # elapses. Brightness deliveries (including 0) still flow
+            # immediately — only the OFF command itself is gated.
+            self._hold_screen_on()
 
     def _clear_delivery_error(self) -> None:
         """Clear a previous outbound error after a successful delivery."""
@@ -863,7 +897,11 @@ class Controller:
         if level < LIGHT_MIN_BRIGHTNESS:
             if self.screen_power_enabled:
                 st = self.hass.states.get(self.light_entity_id)
-                if st is None or st.state != STATE_ON:
+                if (
+                    st is None
+                    or st.state != STATE_ON
+                    or self._last_requested_screen_on is False  # not yet reported
+                ):
                     return None
             level = LIGHT_MIN_BRIGHTNESS
         return await self._call_light("turn_on", {"brightness": level})
