@@ -117,6 +117,9 @@ class Controller:
         self._pending_source: Optional[float] = None
         self._outbound_lock = asyncio.Lock()
         self._last_requested_screen_on: Optional[bool] = None
+        # A light screen we want on that something else turned off. It stays off
+        # until a wake or a new brightness; unchanged readings do not relight it.
+        self._turned_off_elsewhere = False
         self._active = False
         self._grace_until: float = 0.0
         self._unsub_grace: Optional[Callable[[], None]] = None
@@ -151,9 +154,10 @@ class Controller:
         self.last_error: Optional[str] = None
         self.last_screen_command: Optional[str] = None
         # What the last delivered outbound action was: "brightness",
-        # "screen on" or "screen off". The status sensor shows the screen
-        # actions as their own states instead of re-showing the stale
-        # brightness change that preceded them.
+        # "screen on" or "screen off" (for a light also when something else
+        # switched it). The status sensor shows the screen actions as their own
+        # states instead of re-showing the stale brightness change that preceded
+        # them.
         self.last_action: Optional[str] = None
         self._listeners: set[Callable[[], None]] = set()
 
@@ -351,6 +355,7 @@ class Controller:
         self._last_sent_brightness = None
         self._last_requested_screen_on = preserved_screen_state
         if not same_screen_target:
+            self._turned_off_elsewhere = False
             self.last_screen_command = None
             # A screen state from the old device is meaningless for the new one
             if self.last_action != "brightness":
@@ -413,7 +418,8 @@ class Controller:
 
         A screen turned on by anything else (a tap, the power key, a remote
         viewer) is a wake like motion: held on for the grace period, then the
-        light level decides."""
+        light level decides. One turned off by anything else is remembered, so
+        that the next wake is not taken for a repeat."""
         if not self._active:
             return
         old = event.data.get("old_state")
@@ -423,20 +429,28 @@ class Controller:
         if old is None or old.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
             async with self._outbound_lock:
                 self._last_requested_screen_on = None
+                self._turned_off_elsewhere = False
                 self._last_sent_brightness = None
             await self._follow_lux_procedure()
             return
-        if not (
-            self.screen_power_enabled
-            and old.state == STATE_OFF
-            and new.state == STATE_ON
-        ):
+        if not self.screen_power_enabled or new.state == old.state:
             return
-        # Our own ON holds the lock until it has recorded itself.
+        is_on = new.state == STATE_ON
+        # Our own commands hold the lock until they have recorded themselves.
         async with self._outbound_lock:
-            if self._last_requested_screen_on is True:
+            expected_on = (
+                self._last_requested_screen_on is True
+                and not self._turned_off_elsewhere
+            )
+            if is_on == expected_on:
                 return
-            self._last_requested_screen_on = True
+            self._turned_off_elsewhere = not is_on
+            if is_on:
+                self._last_requested_screen_on = True
+            self.last_action = "screen on" if is_on else "screen off"
+        self._notify()
+        if not is_on:
+            return
         self._mark_screen_on_grace()
         if self.screen_on_grace_seconds > 0:
             self._schedule_grace_recheck(self._grace_remaining())
@@ -644,10 +658,14 @@ class Controller:
                 if (
                     self.target_type == TARGET_LIGHT
                     and brightness > 0
-                    and self._last_requested_screen_on is not True
+                    and (
+                        self._last_requested_screen_on is not True
+                        or self._turned_off_elsewhere
+                    )
                 ):
                     # light.turn_on with a level also turned the screen on.
                     self._last_requested_screen_on = True
+                    self._turned_off_elsewhere = False
                     self._mark_screen_on_grace()
             return delivered
 
@@ -744,7 +762,11 @@ class Controller:
         async with self._outbound_lock:
             if require_active and not self._active:
                 return False
-            if not force and screen_on == self._last_requested_screen_on:
+            if (
+                not force
+                and screen_on == self._last_requested_screen_on
+                and not self._turned_off_elsewhere
+            ):
                 return True
             return await self._set_screen_power_locked(screen_on)
 
@@ -769,6 +791,7 @@ class Controller:
                 return False
 
         self._last_requested_screen_on = screen_on
+        self._turned_off_elsewhere = False
         self.last_screen_command = message
         self.last_action = "screen on" if screen_on else "screen off"
         if screen_on:

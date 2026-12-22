@@ -155,3 +155,6 @@ Some details follow from a light's model (a light that is on has brightness
 - A motion **wake** turns the light on **without** a brightness, so the device
   restores its own last level, exactly like the Android `command_screen_on`;
   the grace re-check then re-sends the mapped brightness.
+- A screen switched by something else (a tap, the power key) is noticed. Turned
+  **on**, it is held for the grace period like a motion wake. Turned **off**, it
+  stays off until motion, a tap or a change of brightness.
