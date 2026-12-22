@@ -494,7 +494,9 @@ class Controller:
                 # period, then re-evaluate (lapsing back to the lux-mapped
                 # brightness / off, like a motion wake does).
                 self._mark_screen_on_grace()
-                await self._async_set_screen_power(screen_on=True, force=True)
+                if self.target_type != TARGET_LIGHT:
+                    # A light is turned on by the level itself.
+                    await self._async_set_screen_power(screen_on=True, force=True)
                 if self.screen_on_grace_seconds > 0:
                     self._schedule_grace_recheck(self._grace_remaining())
             else:
@@ -639,6 +641,14 @@ class Controller:
             # whether it is safe to issue screen-off.
             if delivered:
                 self._last_sent_brightness = int(brightness)
+                if (
+                    self.target_type == TARGET_LIGHT
+                    and brightness > 0
+                    and self._last_requested_screen_on is not True
+                ):
+                    # light.turn_on with a level also turned the screen on.
+                    self._last_requested_screen_on = True
+                    self._mark_screen_on_grace()
             return delivered
 
     async def _async_reconcile_screen_power(self, brightness: int) -> bool:

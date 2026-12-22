@@ -143,13 +143,15 @@ data:
   brightness: 20
 ```
 
-Two details follow from a light's model (a light that is on has brightness
+Some details follow from a light's model (a light that is on has brightness
 1–255, never 0):
 
 - A mapped brightness of **0** is delivered as the dimmest level (**1**), and
   only while the screen is **on** (held on by motion or the grace period). If
   the screen is off, nothing is sent — the power decision that follows a 0 is
   what turns it off, and it is never switched on just to be dimmed.
-- A **wake** turns the light on **without** a brightness, so the device
+- A positive brightness turns the screen on in the same command, so it comes on
+  at that level.
+- A motion **wake** turns the light on **without** a brightness, so the device
   restores its own last level, exactly like the Android `command_screen_on`;
   the grace re-check then re-sends the mapped brightness.
