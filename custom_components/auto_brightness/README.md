@@ -56,6 +56,7 @@ Pick **Delivery method** in the config/options flow:
 
 ### REST endpoint (GET a URL)
 - URL template must include `{brightness}` (e.g. `http://kiosk/brightness/{brightness}`).
+- An HTTP status of 400 or higher is a delivery error; the next reading retries.
 
 ### Mobile app companion — Android
 Calls the device's notify service with the Android companion command. Equivalent to:

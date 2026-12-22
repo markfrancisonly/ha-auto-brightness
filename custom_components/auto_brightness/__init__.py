@@ -812,8 +812,9 @@ class Controller:
         url = self.url_template.replace("{brightness}", str(int(brightness)))
         session = async_get_clientsession(self.hass)
         try:
-            resp = await session.get(url, timeout=ClientTimeout(total=8))
-            txt = await resp.text()
+            async with session.get(url, timeout=ClientTimeout(total=8)) as resp:
+                resp.raise_for_status()
+                txt = await resp.text()
             self._clear_delivery_error()
             _LOGGER.debug(
                 "AutoBrightness HTTP %s -> %s response=%r", resp.status, url, txt[:200]
@@ -821,12 +822,12 @@ class Controller:
             self._notify()
             return True
         except Exception as e:
-            msg = str(e)
+            msg = str(e) or type(e).__name__  # a timeout has no text
             repeat = self.status == "error" and self.last_error == msg
             self._set_status("error", msg)
             (_LOGGER.debug if repeat else _LOGGER.error)(
                 "AutoBrightness HTTP error%s: %s url=%s",
-                " (repeat)" if repeat else "", e, url,
+                " (repeat)" if repeat else "", msg, url,
             )
             return False
 
