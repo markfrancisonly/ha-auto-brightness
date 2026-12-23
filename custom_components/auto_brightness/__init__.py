@@ -700,6 +700,7 @@ class Controller:
                 ):
                     # light.turn_on with a level also turned the screen on.
                     self._record_screen_power(True)
+                    self.last_screen_command = "light.turn_on"
                 elif self._last_requested_screen_on is None:
                     self._last_requested_screen_on = True  # on already, and dimmed
             return delivered

@@ -199,3 +199,14 @@ async def test_unload_wakes_a_screen_it_turned_off(hass, screen, setup, report, 
     screen.take()
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert screen.take() == [("on", None)]
+
+
+async def test_level_that_turns_the_screen_on_is_the_last_command(
+    hass, screen, setup, report, wait
+):
+    await setup(lux="100")
+    await wait(GRACE + 1)
+    await report(LUX, "0")
+    assert hass.states.get(STATUS).attributes["last_screen_command"] == "light.turn_off"
+    await report(LUX, "100")
+    assert hass.states.get(STATUS).attributes["last_screen_command"] == "light.turn_on"
