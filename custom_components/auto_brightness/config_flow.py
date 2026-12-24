@@ -52,6 +52,8 @@ from .helpers import (
 
 DEFAULT_MAPPING = "0:0, 128:128, 255:200"
 DEFAULT_URL_TEMPLATE = "http://kiosk/brightness/{brightness}"
+# The form texts name the placeholder; it cannot be written in them literally.
+FORM_PLACEHOLDERS = {"placeholder": "{brightness}"}
 
 # Delivery-method dropdown. Labels here are shown verbatim; translations/*.json
 # can override them via the select's translation_key if desired.
@@ -273,7 +275,10 @@ class AutoBrightnessConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         defaults = user_input or {CONF_URL_TEMPLATE: DEFAULT_URL_TEMPLATE}
         return self.async_show_form(
-            step_id="user", data_schema=_build_schema(self.hass, defaults), errors=errors
+            step_id="user",
+            data_schema=_build_schema(self.hass, defaults),
+            errors=errors,
+            description_placeholders=FORM_PLACEHOLDERS,
         )
 
     @staticmethod
@@ -301,5 +306,8 @@ class OptionsFlow(config_entries.OptionsFlow):
             else {**self.entry.data, **self.entry.options}
         )
         return self.async_show_form(
-            step_id="init", data_schema=_build_schema(self.hass, defaults), errors=errors
+            step_id="init",
+            data_schema=_build_schema(self.hass, defaults),
+            errors=errors,
+            description_placeholders=FORM_PLACEHOLDERS,
         )

@@ -1,9 +1,13 @@
 """The options form, and what a change does to a running controller."""
 
+import json
+from pathlib import Path
+
 import pytest
 
 from homeassistant.data_entry_flow import FlowResultType
 
+from custom_components import auto_brightness
 from custom_components.auto_brightness.helpers import (
     interpolate_target,
     parse_map_string,
@@ -28,6 +32,27 @@ async def submit(hass, entry, drop=(), **changes):
     )
     await hass.async_block_till_done()
     return result
+
+
+async def test_forms_name_the_url_placeholder(hass, screen, setup):
+    entry = await setup()
+    forms = {
+        "config": await hass.config_entries.flow.async_init(
+            "auto_brightness", context={"source": "user"}
+        ),
+        "options": await hass.config_entries.options.async_init(entry.entry_id),
+    }
+    path = Path(auto_brightness.__file__).parent / "translations" / "en.json"
+    texts = json.loads(path.read_text(encoding="utf-8"))
+    for kind, form in forms.items():
+        step = texts[kind]["step"][form["step_id"]]
+        for text in (
+            texts[kind]["error"]["invalid_url_template"],
+            step["description"],
+            step["data"]["url_template"],
+        ):
+            shown = text.format(**form["description_placeholders"])
+            assert "must include {brightness}" in shown
 
 
 async def test_saving_unchanged_keeps_everything(hass, screen, setup):
